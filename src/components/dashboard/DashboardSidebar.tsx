@@ -40,6 +40,12 @@ const getNavItems = (role: TUserRole): NavItem[] => {
         match: (p) => p.startsWith("/dashboard/admin/categories"),
       },
       {
+        href: "/dashboard/admin/packages",
+        label: "Packages",
+        icon: Package,
+        match: (p) => p.startsWith("/dashboard/admin/packages"),
+      },
+      {
         href: "/dashboard/profile",
         label: "Profile",
         icon: User,
