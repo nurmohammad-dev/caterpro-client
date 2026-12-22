@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   CreditCard,
   LayoutDashboard,
+  Package,
   Star,
   User,
   UtensilsCrossed,
@@ -50,9 +51,22 @@ const getNavItems = (role: TUserRole): NavItem[] => {
     return [
       {
         href: "/dashboard/manager",
-        label: "Manager Overview",
-        icon: LayoutDashboard,
-        match: (p) => p === "/dashboard/manager",
+        label: "Bookings",
+        icon: CalendarCheck,
+        match: (p, tab) =>
+          p === "/dashboard/manager" && (!tab || tab === "bookings"),
+      },
+      {
+        href: "/dashboard/manager/packages",
+        label: "My Packages",
+        icon: Package,
+        match: (p) => p.startsWith("/dashboard/manager/packages"),
+      },
+      {
+        href: "/dashboard/manager?tab=payments",
+        label: "Payments",
+        icon: CreditCard,
+        match: (p, tab) => p === "/dashboard/manager" && tab === "payments",
       },
       {
         href: "/dashboard/profile",
