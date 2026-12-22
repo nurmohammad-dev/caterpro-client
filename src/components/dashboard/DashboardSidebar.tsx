@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   CalendarCheck,
+  ClipboardList,
   CreditCard,
   FolderKanban,
   LayoutDashboard,
@@ -44,6 +45,12 @@ const getNavItems = (role: TUserRole): NavItem[] => {
         label: "Packages",
         icon: Package,
         match: (p) => p.startsWith("/dashboard/admin/packages"),
+      },
+      {
+        href: "/dashboard/admin/oversight",
+        label: "Bookings & Oversight",
+        icon: ClipboardList,
+        match: (p) => p.startsWith("/dashboard/admin/oversight"),
       },
       {
         href: "/dashboard/profile",
