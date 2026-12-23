@@ -24,6 +24,9 @@ if (process.env.NODE_ENV !== "production") {
 
 const db = client.db(dbName);
 
+const authBaseUrl =
+  process.env.BETTER_AUTH_URL || process.env.NEXT_PUBLIC_BETTER_AUTH_URL;
+
 const trustedOrigins = Array.from(
   new Set(
     [
@@ -35,15 +38,29 @@ const trustedOrigins = Array.from(
   )
 );
 
+const googleClientId = process.env.BETTER_AUTH_GOOGLE_CLIENT_ID;
+const googleClientSecret = process.env.BETTER_AUTH_GOOGLE_CLIENT_SECRET;
+
 export const auth = betterAuth({
   secret: process.env.BETTER_AUTH_SECRET,
-  baseURL: process.env.BETTER_AUTH_URL,
+  baseURL: authBaseUrl,
   trustedOrigins,
   database: mongodbAdapter(db, {
     client,
   }),
   emailAndPassword: {
     enabled: true,
+  },
+  socialProviders: {
+    ...(googleClientId && googleClientSecret
+      ? {
+          google: {
+            clientId: googleClientId,
+            clientSecret: googleClientSecret,
+            prompt: "select_account",
+          },
+        }
+      : {}),
   },
   user: {
     modelName: "users",
