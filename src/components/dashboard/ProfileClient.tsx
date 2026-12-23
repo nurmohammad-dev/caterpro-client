@@ -1,17 +1,26 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import Image from "next/image";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   Building2,
+  Camera,
   CheckCircle2,
   Loader2,
   MapPin,
   Phone,
   Save,
+  Upload,
+  X,
 } from "lucide-react";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,6 +55,14 @@ type TProfileData = {
   updatedAt?: string;
 };
 
+const MAX_IMAGE_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB
+const ALLOWED_IMAGE_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+];
+
 const isValidImageUrl = (value: string): boolean => {
   if (!value) return true;
   if (value.startsWith("/") && !value.startsWith("//")) return true;
@@ -57,11 +74,37 @@ const isValidImageUrl = (value: string): boolean => {
   }
 };
 
+const isGifUrl = (value: string): boolean => /\.gif(\?|$)/i.test(value);
+
+const uploadImageToImgBB = async (file: File): Promise<string> => {
+  const formData = new FormData();
+  formData.append("image", file);
+
+  const response = await fetch("/api/upload", {
+    method: "POST",
+    body: formData,
+  });
+
+  const data = (await response.json().catch(() => ({}))) as {
+    url?: string;
+    message?: string;
+  };
+
+  if (!response.ok || !data.url) {
+    throw new Error(data.message || "Image upload failed. Please try again.");
+  }
+
+  return data.url;
+};
+
 export function ProfileClient() {
   const router = useRouter();
   const { data: session, refetch } = useSession();
   const user = session?.user;
   const sessionRole = getUserRole(user);
+
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const businessInputRef = useRef<HTMLInputElement | null>(null);
 
   const [profile, setProfile] = useState<TProfileData | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
@@ -76,12 +119,19 @@ export function ProfileClient() {
   const [description, setDescription] = useState("");
   const [businessImage, setBusinessImage] = useState("");
 
+  const [avatarErrorUrl, setAvatarErrorUrl] = useState<string | null>(null);
+  const [businessErrorUrl, setBusinessErrorUrl] = useState<string | null>(null);
+
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingBusinessImage, setUploadingBusinessImage] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const effectiveRole: TUserRole = profile?.role ?? sessionRole;
   const isManager = effectiveRole === "manager";
+  const isBusy =
+    loadingProfile || saving || uploadingAvatar || uploadingBusinessImage;
 
   useEffect(() => {
     if (!user?.id) return;
@@ -124,9 +174,60 @@ export function ProfileClient() {
     };
   }, [user?.id, user?.name, user?.image]);
 
+  const handleFileUpload = async (
+    event: ChangeEvent<HTMLInputElement>,
+    target: "avatar" | "business"
+  ) => {
+    const file = event.target.files?.[0];
+    // Reset so selecting the same file again still triggers onChange
+    event.target.value = "";
+    if (!file) return;
+
+    setError(null);
+    setSuccess(null);
+
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setError("Please select a JPG, PNG, WebP, or GIF image.");
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      setError("Image size must be 4 MB or less.");
+      return;
+    }
+
+    const setUploading =
+      target === "avatar" ? setUploadingAvatar : setUploadingBusinessImage;
+
+    setUploading(true);
+    try {
+      const uploadedUrl = await uploadImageToImgBB(file);
+      if (target === "avatar") {
+        setAvatarErrorUrl(null);
+        setImage(uploadedUrl);
+      } else {
+        setBusinessErrorUrl(null);
+        setBusinessImage(uploadedUrl);
+      }
+      setSuccess(
+        target === "avatar"
+          ? "Profile photo uploaded! Click Save Changes to apply it."
+          : "Business image uploaded! Click Save Changes to apply it."
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to upload image. Please try again."
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!user) return;
+    if (!user || uploadingAvatar || uploadingBusinessImage) return;
 
     setError(null);
     setSuccess(null);
@@ -241,9 +342,17 @@ export function ProfileClient() {
 
   if (!user) return null;
 
+  const trimmedImagePreview = image.trim();
+  const showAvatarPreview =
+    Boolean(trimmedImagePreview) &&
+    isValidImageUrl(trimmedImagePreview) &&
+    avatarErrorUrl !== trimmedImagePreview;
+
   const trimmedBusinessPreview = businessImage.trim();
   const showBusinessPreview =
-    Boolean(trimmedBusinessPreview) && isValidImageUrl(trimmedBusinessPreview);
+    Boolean(trimmedBusinessPreview) &&
+    isValidImageUrl(trimmedBusinessPreview) &&
+    businessErrorUrl !== trimmedBusinessPreview;
 
   return (
     <div className="max-w-2xl space-y-6">
@@ -260,21 +369,45 @@ export function ProfileClient() {
 
       <Card>
         <CardHeader className="flex flex-row items-center gap-4">
-          <Avatar className="h-16 w-16">
-            <AvatarImage
-              src={
-                isValidImageUrl(image.trim())
-                  ? image.trim() || user.image || undefined
-                  : user.image || undefined
-              }
-              alt={name || user.name || "User"}
-            />
-            <AvatarFallback className="text-lg">
-              {getInitials(name || user.name)}
-            </AvatarFallback>
-          </Avatar>
+          <div className="relative shrink-0">
+            <div className="relative h-16 w-16 overflow-hidden rounded-full border bg-muted">
+              {showAvatarPreview ? (
+                <Image
+                  src={trimmedImagePreview}
+                  alt={name || user.name || "User"}
+                  fill
+                  sizes="64px"
+                  className="object-cover"
+                  unoptimized={isGifUrl(trimmedImagePreview)}
+                  onError={() => setAvatarErrorUrl(trimmedImagePreview)}
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-lg font-medium text-muted-foreground">
+                  {getInitials(name || user.name)}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => avatarInputRef.current?.click()}
+              disabled={isBusy}
+              aria-label="Upload profile photo"
+              title="Upload profile photo"
+              className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border bg-background text-foreground shadow-sm transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {uploadingAvatar ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Camera className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
           <div className="min-w-0 space-y-1">
-            <CardTitle className="truncate">{profile?.name || user.name}</CardTitle>
+            <CardTitle className="truncate">
+              {profile?.name || user.name}
+            </CardTitle>
             <CardDescription className="truncate">{user.email}</CardDescription>
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge variant="secondary" className="text-xs">
@@ -338,22 +471,76 @@ export function ProfileClient() {
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  disabled={loadingProfile || saving}
+                  disabled={isBusy}
                   required
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="profile-image">
-                  Avatar Image URL (Optional)
-                </Label>
+              {/* Profile Photo Upload + Optional URL */}
+              <div className="space-y-2">
+                <Label htmlFor="profile-image">Profile Photo (Optional)</Label>
+
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  onChange={(e) => void handleFileUpload(e, "avatar")}
+                  disabled={isBusy}
+                  className="hidden"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={isBusy}
+                    className="gap-2"
+                  >
+                    {uploadingAvatar ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Uploading...
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-4 w-4" />
+                        Upload Photo
+                      </>
+                    )}
+                  </Button>
+
+                  {trimmedImagePreview && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setAvatarErrorUrl(null);
+                        setImage("");
+                        setSuccess(null);
+                      }}
+                      disabled={isBusy}
+                      className="gap-1.5 text-muted-foreground hover:text-destructive"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Remove
+                    </Button>
+                  )}
+
+                  <span className="text-xs text-muted-foreground">
+                    JPG, PNG, WebP, or GIF (max 4 MB)
+                  </span>
+                </div>
+
                 <Input
                   id="profile-image"
                   type="url"
-                  placeholder="https://example.com/avatar.jpg"
+                  placeholder="Or paste an image URL (https://example.com/avatar.jpg)"
                   value={image}
                   onChange={(e) => setImage(e.target.value)}
-                  disabled={loadingProfile || saving}
+                  disabled={isBusy}
                 />
               </div>
 
@@ -373,7 +560,7 @@ export function ProfileClient() {
                     placeholder="+880 17XX-XXXXXX"
                     value={contactNumber}
                     onChange={(e) => setContactNumber(e.target.value)}
-                    disabled={loadingProfile || saving}
+                    disabled={isBusy}
                   />
                 </div>
 
@@ -392,7 +579,7 @@ export function ProfileClient() {
                     placeholder="House, Road, Area, City"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    disabled={loadingProfile || saving}
+                    disabled={isBusy}
                   />
                 </div>
               </div>
@@ -423,7 +610,7 @@ export function ProfileClient() {
                     placeholder="e.g. Royal Feast Catering"
                     value={businessName}
                     onChange={(e) => setBusinessName(e.target.value)}
-                    disabled={loadingProfile || saving}
+                    disabled={isBusy}
                   />
                 </div>
 
@@ -443,42 +630,102 @@ export function ProfileClient() {
                     placeholder="Describe your catering specialties, cuisines, and event capacity..."
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    disabled={loadingProfile || saving}
+                    disabled={isBusy}
                     className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
                   />
                 </div>
 
-                <div className="space-y-1.5">
+                {/* Business Image Upload + Optional URL */}
+                <div className="space-y-2">
                   <Label htmlFor="business-image">
-                    Business Logo / Cover Image URL (Optional)
+                    Business Logo / Cover Image (Optional)
                   </Label>
+
+                  <input
+                    ref={businessInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    onChange={(e) => void handleFileUpload(e, "business")}
+                    disabled={isBusy}
+                    className="hidden"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => businessInputRef.current?.click()}
+                      disabled={isBusy}
+                      className="gap-2"
+                    >
+                      {uploadingBusinessImage ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Uploading...
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="h-4 w-4" />
+                          Upload Image
+                        </>
+                      )}
+                    </Button>
+
+                    {trimmedBusinessPreview && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setBusinessErrorUrl(null);
+                          setBusinessImage("");
+                          setSuccess(null);
+                        }}
+                        disabled={isBusy}
+                        className="gap-1.5 text-muted-foreground hover:text-destructive"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Remove
+                      </Button>
+                    )}
+
+                    <span className="text-xs text-muted-foreground">
+                      JPG, PNG, WebP, or GIF (max 4 MB)
+                    </span>
+                  </div>
+
                   <Input
                     id="business-image"
                     type="url"
-                    placeholder="https://example.com/business-logo.jpg"
+                    placeholder="Or paste an image URL (https://example.com/business-logo.jpg)"
                     value={businessImage}
                     onChange={(e) => setBusinessImage(e.target.value)}
-                    disabled={loadingProfile || saving}
+                    disabled={isBusy}
                   />
 
                   {showBusinessPreview && (
                     <div className="pt-2">
-                      <img
-                        src={trimmedBusinessPreview}
-                        alt={businessName.trim() || "Business preview"}
-                        className="h-24 w-24 rounded-lg border object-cover"
-                      />
+                      <div className="relative h-24 w-24 overflow-hidden rounded-lg border bg-muted">
+                        <Image
+                          src={trimmedBusinessPreview}
+                          alt={businessName.trim() || "Business preview"}
+                          fill
+                          sizes="96px"
+                          className="object-cover"
+                          unoptimized={isGifUrl(trimmedBusinessPreview)}
+                          onError={() =>
+                            setBusinessErrorUrl(trimmedBusinessPreview)
+                          }
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
               </div>
             )}
 
-            <Button
-              type="submit"
-              disabled={loadingProfile || saving}
-              className="gap-2"
-            >
+            <Button type="submit" disabled={isBusy} className="gap-2">
               {saving ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
