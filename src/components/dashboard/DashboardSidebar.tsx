@@ -11,6 +11,8 @@ import {
   Package,
   Star,
   User,
+  UserCheck,
+  Users,
   UtensilsCrossed,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +35,18 @@ const getNavItems = (role: TUserRole): NavItem[] => {
         label: "Admin Overview",
         icon: LayoutDashboard,
         match: (p) => p === "/dashboard/admin",
+      },
+      {
+        href: "/dashboard/admin/managers",
+        label: "Managers",
+        icon: UserCheck,
+        match: (p) => p.startsWith("/dashboard/admin/managers"),
+      },
+      {
+        href: "/dashboard/admin/customers",
+        label: "Customers",
+        icon: Users,
+        match: (p) => p.startsWith("/dashboard/admin/customers"),
       },
       {
         href: "/dashboard/admin/categories",
