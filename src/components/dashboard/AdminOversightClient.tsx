@@ -379,7 +379,7 @@ export function AdminOversightClient() {
                       {formatDate(booking.eventDate)}
                     </td>
                     <td className="px-4 py-3 text-muted-foreground">
-                      {booking.guests}
+                      {booking.guestCount}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 font-semibold">
                       {formatCurrency(booking.totalAmount)}

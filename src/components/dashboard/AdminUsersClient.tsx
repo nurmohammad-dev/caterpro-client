@@ -3,11 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
+  Ban,
+  Building2,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
   Loader2,
+  MapPin,
+  Phone,
   RefreshCw,
   Search,
   Shield,
@@ -26,7 +30,12 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { apiAuthFetch } from "@/lib/api";
 import { useSession } from "@/lib/auth-client";
-import { formatCurrency, formatDate, getInitials, getRoleLabel } from "@/lib/format";
+import {
+  formatCurrency,
+  formatDate,
+  getInitials,
+  getRoleLabel,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
   TApiListResponse,
@@ -43,6 +52,12 @@ export type TAdminUser = {
   role: TUserRole;
   image?: string;
   emailVerified?: boolean;
+  isActive?: boolean;
+  contactNumber?: string;
+  address?: string;
+  businessName?: string;
+  description?: string;
+  businessImage?: string;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -52,6 +67,8 @@ export type TUserSummary = {
   admins: number;
   managers: number;
   customers: number;
+  activeUsers?: number;
+  inactiveUsers?: number;
 };
 
 type TUpcomingEvent = {
@@ -108,6 +125,7 @@ type TCustomerDetailAnalytics = {
 };
 
 type TRoleTab = "ALL" | TUserRole;
+type TStatusFilter = "ALL" | "ACTIVE" | "INACTIVE";
 
 type AdminUsersClientProps = {
   initialRole?: TRoleTab;
@@ -126,16 +144,24 @@ const ROLE_BADGE_CLASSES: Record<TUserRole, string> = {
     "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
 };
 
+const STATUS_BADGE_CLASSES = {
+  active:
+    "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  inactive:
+    "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+};
+
 export function AdminUsersClient({
   initialRole = "ALL",
   title = "Manage Users",
-  subtitle = "Search registered accounts, inspect activity, and assign platform roles.",
+  subtitle = "Search registered accounts, inspect activity, assign roles, and control account access.",
 }: AdminUsersClientProps) {
   const { data: session } = useSession();
   const currentUserId = session?.user?.id;
   const currentUserEmail = session?.user?.email?.toLowerCase();
 
   const [roleFilter, setRoleFilter] = useState<TRoleTab>(initialRole);
+  const [statusFilter, setStatusFilter] = useState<TStatusFilter>("ALL");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -146,6 +172,8 @@ export function AdminUsersClient({
     admins: 0,
     managers: 0,
     customers: 0,
+    activeUsers: 0,
+    inactiveUsers: 0,
   });
   const [meta, setMeta] = useState<TPaginationMeta>({
     page: 1,
@@ -160,6 +188,10 @@ export function AdminUsersClient({
 
   const [draftRoles, setDraftRoles] = useState<Record<string, TUserRole>>({});
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [confirmDeactivateId, setConfirmDeactivateId] = useState<string | null>(
+    null
+  );
 
   // Detail modal state
   const [selectedUser, setSelectedUser] = useState<TAdminUser | null>(null);
@@ -200,6 +232,11 @@ export function AdminUsersClient({
     if (roleFilter !== "ALL") {
       params.set("role", roleFilter);
     }
+    if (statusFilter === "ACTIVE") {
+      params.set("isActive", "true");
+    } else if (statusFilter === "INACTIVE") {
+      params.set("isActive", "false");
+    }
     if (debouncedSearch) {
       params.set("search", debouncedSearch);
     }
@@ -212,7 +249,14 @@ export function AdminUsersClient({
       const list = Array.isArray(res.data) ? res.data : [];
       setUsers(list);
       if (res.summary) {
-        setSummary(res.summary);
+        setSummary({
+          totalUsers: res.summary.totalUsers ?? 0,
+          admins: res.summary.admins ?? 0,
+          managers: res.summary.managers ?? 0,
+          customers: res.summary.customers ?? 0,
+          activeUsers: res.summary.activeUsers ?? 0,
+          inactiveUsers: res.summary.inactiveUsers ?? 0,
+        });
       }
       setMeta(
         res.meta ?? {
@@ -228,6 +272,7 @@ export function AdminUsersClient({
         nextDrafts[user._id] = user.role;
       }
       setDraftRoles(nextDrafts);
+      setConfirmDeactivateId(null);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load users list."
@@ -235,7 +280,7 @@ export function AdminUsersClient({
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, page, roleFilter]);
+  }, [debouncedSearch, page, roleFilter, statusFilter]);
 
   useEffect(() => {
     void loadUsers();
@@ -243,6 +288,13 @@ export function AdminUsersClient({
 
   const handleTabChange = (nextRole: TRoleTab) => {
     setRoleFilter(nextRole);
+    setConfirmDeactivateId(null);
+    setPage(1);
+  };
+
+  const handleStatusFilterChange = (nextStatus: TStatusFilter) => {
+    setStatusFilter(nextStatus);
+    setConfirmDeactivateId(null);
     setPage(1);
   };
 
@@ -273,6 +325,39 @@ export function AdminUsersClient({
       );
     } finally {
       setUpdatingRoleId(null);
+    }
+  };
+
+  const handleStatusToggle = async (user: TAdminUser, nextActive: boolean) => {
+    setUpdatingStatusId(user._id);
+    setError(null);
+    setNotice(null);
+
+    try {
+      await apiAuthFetch<TApiResponse<TAdminUser>>(
+        `/users/${encodeURIComponent(user._id)}/status`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ isActive: nextActive }),
+        }
+      );
+
+      setConfirmDeactivateId(null);
+      setSelectedUser((prev) =>
+        prev && prev._id === user._id ? { ...prev, isActive: nextActive } : prev
+      );
+      setNotice(
+        nextActive
+          ? `Activated "${user.name}" account.`
+          : `Deactivated "${user.name}" account.`
+      );
+      await loadUsers();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update account status."
+      );
+    } finally {
+      setUpdatingStatusId(null);
     }
   };
 
@@ -316,6 +401,15 @@ export function AdminUsersClient({
         (currentUserEmail && user.email.toLowerCase() === currentUserEmail)
     );
 
+  const hasSelectedProfileDetails = Boolean(
+    selectedUser &&
+      (selectedUser.businessName ||
+        selectedUser.description ||
+        selectedUser.contactNumber ||
+        selectedUser.address ||
+        selectedUser.businessImage)
+  );
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -349,6 +443,10 @@ export function AdminUsersClient({
                 Total Users
               </p>
               <p className="mt-1 text-2xl font-bold">{summary.totalUsers}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {summary.activeUsers ?? 0} active &middot;{" "}
+                {summary.inactiveUsers ?? 0} inactive
+              </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Users className="h-5 w-5" />
@@ -442,7 +540,7 @@ export function AdminUsersClient({
         </div>
       )}
 
-      {/* Role Tabs & Search */}
+      {/* Role Tabs, Status Filter & Search */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap gap-2">
           {(
@@ -475,14 +573,29 @@ export function AdminUsersClient({
           })}
         </div>
 
-        <div className="relative w-full lg:max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder="Search by name or email..."
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            className="pl-9"
-          />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <select
+            aria-label="Filter users by account status"
+            value={statusFilter}
+            onChange={(e) =>
+              handleStatusFilterChange(e.target.value as TStatusFilter)
+            }
+            className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:w-40"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="ACTIVE">Active Only</option>
+            <option value="INACTIVE">Deactivated</option>
+          </select>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="Search name, email, or business..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              className="pl-9"
+            />
+          </div>
         </div>
       </div>
 
@@ -494,7 +607,8 @@ export function AdminUsersClient({
           <Users className="mb-3 h-10 w-10 text-muted-foreground/50" />
           <p className="text-sm font-semibold">No matching users found</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Try switching tabs or clearing your search query.
+            Try switching tabs, changing the status filter, or clearing your
+            search query.
           </p>
         </div>
       ) : (
@@ -503,21 +617,32 @@ export function AdminUsersClient({
             <thead className="border-b bg-muted/40 text-xs font-semibold text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">User</th>
-                <th className="px-4 py-3">Current Role</th>
+                <th className="px-4 py-3">Role</th>
+                <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Joined</th>
                 <th className="px-4 py-3">Change Role</th>
-                <th className="px-4 py-3 text-right">Details</th>
+                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y">
               {users.map((user) => {
                 const self = isSelf(user);
+                const isActive = user.isActive !== false;
                 const selectedDraft = draftRoles[user._id] ?? user.role;
                 const roleChanged = selectedDraft !== user.role;
-                const busy = updatingRoleId === user._id;
+                const busyRole = updatingRoleId === user._id;
+                const busyStatus = updatingStatusId === user._id;
+                const isConfirmingDeactivate =
+                  confirmDeactivateId === user._id;
 
                 return (
-                  <tr key={user._id} className="hover:bg-muted/20">
+                  <tr
+                    key={user._id}
+                    className={cn(
+                      "hover:bg-muted/20",
+                      !isActive && "bg-muted/10 opacity-85"
+                    )}
+                  >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted text-xs font-semibold">
@@ -546,6 +671,11 @@ export function AdminUsersClient({
                           <p className="truncate text-xs text-muted-foreground">
                             {user.email}
                           </p>
+                          {user.businessName && (
+                            <p className="truncate text-[11px] text-primary/90">
+                              {user.businessName}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -556,6 +686,20 @@ export function AdminUsersClient({
                         className={cn("text-xs", ROLE_BADGE_CLASSES[user.role])}
                       >
                         {getRoleLabel(user.role)}
+                      </Badge>
+                    </td>
+
+                    <td className="px-4 py-3">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "text-xs",
+                          isActive
+                            ? STATUS_BADGE_CLASSES.active
+                            : STATUS_BADGE_CLASSES.inactive
+                        )}
+                      >
+                        {isActive ? "Active" : "Deactivated"}
                       </Badge>
                     </td>
 
@@ -573,7 +717,7 @@ export function AdminUsersClient({
                           <select
                             aria-label={`Select role for ${user.name}`}
                             value={selectedDraft}
-                            disabled={busy}
+                            disabled={busyRole || busyStatus}
                             onChange={(e) =>
                               setDraftRoles((prev) => ({
                                 ...prev,
@@ -590,11 +734,11 @@ export function AdminUsersClient({
                             type="button"
                             size="sm"
                             variant={roleChanged ? "default" : "outline"}
-                            disabled={!roleChanged || busy}
+                            disabled={!roleChanged || busyRole || busyStatus}
                             onClick={() => void handleRoleUpdate(user)}
                             className="h-8 px-2.5 text-xs"
                           >
-                            {busy ? (
+                            {busyRole ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
                               "Save"
@@ -604,17 +748,81 @@ export function AdminUsersClient({
                       )}
                     </td>
 
-                    <td className="px-4 py-3 text-right">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => void openDetails(user)}
-                        className="gap-1.5 text-xs"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        View
-                      </Button>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {!self &&
+                          (isConfirmingDeactivate ? (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={busyStatus}
+                                onClick={() =>
+                                  void handleStatusToggle(user, false)
+                                }
+                                className="h-8 px-2.5 text-xs"
+                              >
+                                {busyStatus ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  "Confirm"
+                                )}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyStatus}
+                                onClick={() => setConfirmDeactivateId(null)}
+                                className="h-8 px-2.5 text-xs"
+                              >
+                                Cancel
+                              </Button>
+                            </>
+                          ) : isActive ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busyStatus || busyRole}
+                              onClick={() => setConfirmDeactivateId(user._id)}
+                              className="h-8 gap-1 px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              Deactivate
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busyStatus || busyRole}
+                              onClick={() =>
+                                void handleStatusToggle(user, true)
+                              }
+                              className="h-8 gap-1 border-emerald-500/40 px-2.5 text-xs text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                            >
+                              {busyStatus ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              )}
+                              Activate
+                            </Button>
+                          ))}
+
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void openDetails(user)}
+                          className="h-8 gap-1 px-2.5 text-xs"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          View
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -697,6 +905,19 @@ export function AdminUsersClient({
                     >
                       {getRoleLabel(selectedUser.role)}
                     </Badge>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-xs",
+                        selectedUser.isActive !== false
+                          ? STATUS_BADGE_CLASSES.active
+                          : STATUS_BADGE_CLASSES.inactive
+                      )}
+                    >
+                      {selectedUser.isActive !== false
+                        ? "Active"
+                        : "Deactivated"}
+                    </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {selectedUser.email}
@@ -715,6 +936,48 @@ export function AdminUsersClient({
             </div>
 
             <div className="mt-5 space-y-5">
+              {/* Contact / Manager Business Profile Section */}
+              {hasSelectedProfileDetails && (
+                <div className="space-y-2 rounded-xl border bg-muted/20 p-4 text-xs">
+                  <div className="flex items-start gap-3">
+                    {selectedUser.businessImage && (
+                      <img
+                        src={selectedUser.businessImage}
+                        alt={selectedUser.businessName || selectedUser.name}
+                        className="h-14 w-14 shrink-0 rounded-lg border object-cover"
+                      />
+                    )}
+                    <div className="min-w-0 space-y-1">
+                      {selectedUser.businessName && (
+                        <p className="flex items-center gap-1.5 text-sm font-semibold">
+                          <Building2 className="h-4 w-4 shrink-0 text-primary" />
+                          <span>{selectedUser.businessName}</span>
+                        </p>
+                      )}
+                      {selectedUser.description && (
+                        <p className="text-muted-foreground">
+                          {selectedUser.description}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-muted-foreground">
+                        {selectedUser.contactNumber && (
+                          <span className="flex items-center gap-1">
+                            <Phone className="h-3.5 w-3.5" />
+                            {selectedUser.contactNumber}
+                          </span>
+                        )}
+                        {selectedUser.address && (
+                          <span className="flex items-center gap-1">
+                            <MapPin className="h-3.5 w-3.5" />
+                            {selectedUser.address}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {selectedUser.role === "admin" ? (
                 <p className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
                   Platform administrator account with full management access.
