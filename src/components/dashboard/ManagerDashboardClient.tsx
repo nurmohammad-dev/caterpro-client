@@ -12,17 +12,33 @@ import {
   ExternalLink,
   Loader2,
   MapPin,
+  Package,
   RefreshCw,
   Search,
+  Star,
   Users,
   Wallet,
+  XCircle,
 } from "lucide-react";
+import {
+  MonthlyRevenueChart,
+  StatusDonutChart,
+  type TMonthlyRevenuePoint,
+  type TStatusBreakdownItem,
+} from "@/components/dashboard/AnalyticsCharts";
 import {
   BookingStatusBadge,
   PaymentStatusBadge,
 } from "@/components/dashboard/StatusBadge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { apiAuthFetch } from "@/lib/api";
 import { formatCurrency, formatDate } from "@/lib/format";
@@ -43,6 +59,56 @@ type TStatusAction = {
   label: string;
   variant: "default" | "destructive" | "outline";
   requiresConfirm?: boolean;
+};
+
+type TManagerTopPackage = {
+  packageId: string;
+  packageName: string;
+  categoryName: string;
+  bookingsCount: number;
+  completedCount: number;
+  paidRevenue: number;
+};
+
+type TManagerUpcomingEvent = {
+  _id: string;
+  packageId: string;
+  packageSnapshot?: { name?: string; categoryName?: string };
+  customerName?: string;
+  customerEmail?: string;
+  eventType: string;
+  eventDate: string;
+  location: string;
+  guestCount: number;
+  totalAmount: number;
+  bookingStatus: TBookingStatus;
+  paymentStatus: TBooking["paymentStatus"];
+};
+
+type TManagerAnalyticsData = {
+  managerEmail: string;
+  overview: {
+    totalPackages: number;
+    availablePackages: number;
+    featuredPackages: number;
+    totalBookings: number;
+    pendingRequests: number;
+    activeEvents: number;
+    completedEvents: number;
+    rejectedBookings: number;
+    cancelledBookings: number;
+    awaitingPaymentCount: number;
+    awaitingPaymentAmount: number;
+    totalGuestsServed: number;
+    totalRevenue: number;
+    paidTransactions: number;
+    totalReviews: number;
+    averageRating: number;
+  };
+  bookingStatusBreakdown: TStatusBreakdownItem[];
+  topPackages: TManagerTopPackage[];
+  monthlyRevenue: TMonthlyRevenuePoint[];
+  upcomingEvents: TManagerUpcomingEvent[];
 };
 
 const STATUS_FILTER_OPTIONS: Array<"ALL" | TBookingStatus> = [
@@ -89,6 +155,8 @@ export function ManagerDashboardClient() {
   const rawTab = searchParams.get("tab");
   const activeTab: TManagerTab = rawTab === "payments" ? "payments" : "bookings";
 
+  const [months, setMonths] = useState<3 | 6 | 12>(6);
+
   const [bookings, setBookings] = useState<TBooking[]>([]);
   const [payments, setPayments] = useState<TPayment[]>([]);
   const [paymentSummary, setPaymentSummary] = useState<TPaymentSummary>({
@@ -96,9 +164,12 @@ export function ManagerDashboardClient() {
     paidTransactions: 0,
     totalPaidAmount: 0,
   });
+  const [analytics, setAnalytics] = useState<TManagerAnalyticsData | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [analyticsLoading, setAnalyticsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -111,7 +182,7 @@ export function ManagerDashboardClient() {
     status: TBookingStatus;
   } | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadCoreData = useCallback(async () => {
     setLoading(true);
     setError(null);
 
@@ -143,11 +214,39 @@ export function ManagerDashboardClient() {
     }
   }, []);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const loadAnalytics = useCallback(async (windowMonths: 3 | 6 | 12) => {
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
 
-  const stats = useMemo(() => {
+    try {
+      const res = await apiAuthFetch<TApiResponse<TManagerAnalyticsData>>(
+        `/analytics/manager?months=${windowMonths}`
+      );
+      setAnalytics(res.data ?? null);
+    } catch (err) {
+      setAnalyticsError(
+        err instanceof Error
+          ? err.message
+          : "Analytics charts could not be loaded."
+      );
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCoreData();
+  }, [loadCoreData]);
+
+  useEffect(() => {
+    void loadAnalytics(months);
+  }, [loadAnalytics, months]);
+
+  const handleRefresh = () => {
+    void Promise.all([loadCoreData(), loadAnalytics(months)]);
+  };
+
+  const fallbackStats = useMemo(() => {
     const pending = bookings.filter((b) => b.bookingStatus === "Pending").length;
     const active = bookings.filter((b) =>
       ["Confirmed", "Preparation", "In Progress"].includes(b.bookingStatus)
@@ -155,15 +254,39 @@ export function ManagerDashboardClient() {
     const completed = bookings.filter(
       (b) => b.bookingStatus === "Completed"
     ).length;
+    const rejected = bookings.filter(
+      (b) => b.bookingStatus === "Rejected"
+    ).length;
+    const cancelled = bookings.filter(
+      (b) => b.bookingStatus === "Cancelled"
+    ).length;
+    const awaiting = bookings.filter(
+      (b) => b.bookingStatus === "Completed" && b.paymentStatus !== "Paid"
+    );
 
     return {
-      total: bookings.length,
-      pending,
-      active,
-      completed,
-      revenue: paymentSummary.totalPaidAmount,
+      totalBookings: bookings.length,
+      pendingRequests: pending,
+      activeEvents: active,
+      completedEvents: completed,
+      rejectedBookings: rejected,
+      cancelledBookings: cancelled,
+      awaitingPaymentCount: awaiting.length,
+      awaitingPaymentAmount: awaiting.reduce((sum, b) => sum + b.totalAmount, 0),
+      totalGuestsServed: bookings
+        .filter((b) => b.bookingStatus === "Completed")
+        .reduce((sum, b) => sum + b.guestCount, 0),
+      totalRevenue: paymentSummary.totalPaidAmount,
+      paidTransactions: paymentSummary.paidTransactions,
+      totalPackages: 0,
+      availablePackages: 0,
+      featuredPackages: 0,
+      totalReviews: 0,
+      averageRating: 0,
     };
-  }, [bookings, paymentSummary.totalPaidAmount]);
+  }, [bookings, paymentSummary.paidTransactions, paymentSummary.totalPaidAmount]);
+
+  const stats = analytics?.overview ?? fallbackStats;
 
   const filteredBookings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -224,6 +347,7 @@ export function ManagerDashboardClient() {
       );
       setConfirmAction(null);
       setNotice(`Booking status updated to ${nextStatus}.`);
+      void loadAnalytics(months);
     } catch (err) {
       setError(
         err instanceof Error
@@ -244,22 +368,55 @@ export function ManagerDashboardClient() {
             Manager Dashboard
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Manage incoming catering requests, update event preparation stages,
-            and review paid orders.
+            Track catering performance, manage incoming booking requests, and
+            update event preparation stages.
           </p>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={loadData}
-          disabled={loading}
-          className="w-fit gap-1.5"
-        >
-          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border bg-background p-0.5">
+            {([3, 6, 12] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMonths(m)}
+                className={cn(
+                  "rounded px-2.5 py-1 text-xs font-medium transition-colors",
+                  months === m
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {m}M
+              </button>
+            ))}
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={loading || analyticsLoading}
+            className="gap-1.5"
+          >
+            <RefreshCw
+              className={cn(
+                "h-3.5 w-3.5",
+                (loading || analyticsLoading) && "animate-spin"
+              )}
+            />
+            Refresh
+          </Button>
+
+          <Link
+            href="/dashboard/manager/packages"
+            className={cn(buttonVariants({ size: "sm" }), "gap-1.5")}
+          >
+            <Package className="h-4 w-4" />
+            My Packages
+          </Link>
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -270,7 +427,10 @@ export function ManagerDashboardClient() {
               <p className="text-xs font-medium text-muted-foreground">
                 Pending Requests
               </p>
-              <p className="mt-1 text-2xl font-bold">{stats.pending}</p>
+              <p className="mt-1 text-2xl font-bold">{stats.pendingRequests}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {stats.totalBookings} total bookings
+              </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600">
               <Clock className="h-5 w-5" />
@@ -284,7 +444,10 @@ export function ManagerDashboardClient() {
               <p className="text-xs font-medium text-muted-foreground">
                 Active Events
               </p>
-              <p className="mt-1 text-2xl font-bold">{stats.active}</p>
+              <p className="mt-1 text-2xl font-bold">{stats.activeEvents}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Confirmed, prep &amp; live
+              </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600">
               <CalendarCheck className="h-5 w-5" />
@@ -298,7 +461,10 @@ export function ManagerDashboardClient() {
               <p className="text-xs font-medium text-muted-foreground">
                 Completed Events
               </p>
-              <p className="mt-1 text-2xl font-bold">{stats.completed}</p>
+              <p className="mt-1 text-2xl font-bold">{stats.completedEvents}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {stats.totalGuestsServed.toLocaleString("en-US")} guests served
+              </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600">
               <CheckCircle2 className="h-5 w-5" />
@@ -313,12 +479,245 @@ export function ManagerDashboardClient() {
                 Paid Revenue
               </p>
               <p className="mt-1 text-2xl font-bold">
-                {formatCurrency(stats.revenue)}
+                {formatCurrency(stats.totalRevenue)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {stats.paidTransactions} verified payments
               </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Wallet className="h-5 w-5" />
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex items-center justify-between p-5">
+            <div>
+              <p className="text-xs font-medium text-muted-foreground">
+                Awaiting Payment
+              </p>
+              <p className="mt-1 text-2xl font-bold">
+                {stats.awaitingPaymentCount}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {formatCurrency(stats.awaitingPaymentAmount)} due
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-orange-500/10 text-orange-600">
+              <CreditCard className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex items-center justify-between p-5">
+            <div>
+              <p className="text-xs font-medium text-muted-foreground">
+                My Packages
+              </p>
+              <p className="mt-1 text-2xl font-bold">
+                {analytics ? stats.totalPackages : "—"}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {analytics
+                  ? `${stats.availablePackages} live · ${stats.featuredPackages} featured`
+                  : "Loading inventory..."}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-500/10 text-sky-600">
+              <Package className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex items-center justify-between p-5">
+            <div>
+              <p className="text-xs font-medium text-muted-foreground">
+                Average Rating
+              </p>
+              <p className="mt-1 text-2xl font-bold">
+                {stats.totalReviews > 0
+                  ? `${stats.averageRating.toFixed(1)} / 5`
+                  : "—"}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {stats.totalReviews > 0
+                  ? `From ${stats.totalReviews} reviews`
+                  : "No reviews yet"}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500">
+              <Star className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="flex items-center justify-between p-5">
+            <div>
+              <p className="text-xs font-medium text-muted-foreground">
+                Rejected / Cancelled
+              </p>
+              <p className="mt-1 text-2xl font-bold">
+                {stats.rejectedBookings + stats.cancelledBookings}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {stats.rejectedBookings} rejected &middot;{" "}
+                {stats.cancelledBookings} cancelled
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-rose-500/10 text-rose-600">
+              <XCircle className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Analytics Warning */}
+      {analyticsError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{analyticsError}</span>
+        </div>
+      )}
+
+      {/* Analytics Charts Row */}
+      <div className="grid items-start gap-6 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>Monthly Paid Revenue</CardTitle>
+            <CardDescription>
+              Verified Stripe revenue for your packages over the last {months}{" "}
+              months
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {analyticsLoading ? (
+              <div className="h-[260px] animate-pulse rounded-lg bg-muted/40" />
+            ) : (
+              <MonthlyRevenueChart data={analytics?.monthlyRevenue ?? []} />
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Booking Status Breakdown</CardTitle>
+            <CardDescription>
+              Distribution across {stats.totalBookings} total requests
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {analyticsLoading ? (
+              <div className="h-[260px] animate-pulse rounded-lg bg-muted/40" />
+            ) : (
+              <StatusDonutChart
+                data={analytics?.bookingStatusBreakdown ?? []}
+              />
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Upcoming Events & Top Packages */}
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Upcoming Active Events</CardTitle>
+            <CardDescription>
+              Next confirmed, preparing, or in-progress events on your schedule
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {analyticsLoading ? (
+              <div className="h-44 animate-pulse rounded-lg bg-muted/40" />
+            ) : !analytics?.upcomingEvents ||
+              analytics.upcomingEvents.length === 0 ? (
+              <div className="flex h-44 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
+                No upcoming active events scheduled.
+              </div>
+            ) : (
+              <div className="divide-y rounded-lg border">
+                {analytics.upcomingEvents.map((ev) => (
+                  <div
+                    key={ev._id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">
+                        {ev.packageSnapshot?.name || ev.eventType}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {ev.customerName || "Customer"} &middot;{" "}
+                        {formatDate(ev.eventDate)} &middot; {ev.guestCount}{" "}
+                        guests
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <BookingStatusBadge status={ev.bookingStatus} />
+                      <PaymentStatusBadge status={ev.paymentStatus} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Top Performing Packages</CardTitle>
+            <CardDescription>
+              Your highest-demand packages ranked by bookings and paid revenue
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {analyticsLoading ? (
+              <div className="h-44 animate-pulse rounded-lg bg-muted/40" />
+            ) : !analytics?.topPackages ||
+              analytics.topPackages.length === 0 ? (
+              <div className="flex h-44 items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground">
+                No package booking statistics yet.
+              </div>
+            ) : (
+              <div className="divide-y rounded-lg border">
+                {analytics.topPackages.map((pkg, idx) => (
+                  <div
+                    key={pkg.packageId}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold">
+                          {pkg.packageName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <Badge
+                            variant="secondary"
+                            className="px-1.5 py-0 text-[10px]"
+                          >
+                            {pkg.categoryName}
+                          </Badge>
+                          <span>{pkg.bookingsCount} bookings</span>
+                          <span>&middot; {pkg.completedCount} done</span>
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-semibold">
+                      {formatCurrency(pkg.paidRevenue)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
